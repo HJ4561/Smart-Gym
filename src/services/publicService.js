@@ -62,11 +62,32 @@ export const publicService = {
     return data;
   },
 
-  /** Does a captured photo show one clear face? Throws with .code / .fields.photo when refused. */
-  async checkPhoto(photoFile) {
+  /**
+   * Does a captured photo show one clear face? With the live check's token the photo is registered
+   * as the one this person may sign up with. Throws with .code / .fields.photo when refused.
+   */
+  async checkPhoto(photoFile, livenessToken) {
     const form = new FormData();
     form.append('photo', photoFile);
+    if (livenessToken) form.append('liveness_token', livenessToken);
     const { data } = await api.post('/public/photo-check/', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return data;
+  },
+
+  // ============ LIVE FACE CHECK (signup camera) ============
+  async livenessStart() {
+    const { data } = await api.post('/public/liveness/start/');
+    return data;
+  },
+
+  /** One small camera frame → {stage: straight|turn1|turn2|done, hint_code}. */
+  async livenessFrame(token, blob) {
+    const form = new FormData();
+    form.append('token', token);
+    form.append('frame', new File([blob], 'frame.jpg', { type: 'image/jpeg' }));
+    const { data } = await api.post('/public/liveness/frame/', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
     return data;

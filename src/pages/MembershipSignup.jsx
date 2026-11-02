@@ -240,6 +240,7 @@ const MembershipSignup = () => {
   });
   const [vectors, setVectors] = useState([]);
   const [photoFile, setPhotoFile] = useState(null);   // live camera capture
+  const [livenessToken, setLivenessToken] = useState(null);   // the live face check that photo came from
 
   const [duration, setDuration] = useState(1);
   const [agree, setAgree] = useState(false);
@@ -583,6 +584,7 @@ const MembershipSignup = () => {
         duration_months: Number(duration),
         password: form.password,
         facilities: facilitySelection,
+        liveness_token: livenessToken,
       };
 
       const data = await publicService.register(payload, photoFile);
@@ -912,7 +914,7 @@ const MembershipSignup = () => {
                           {touched.photo && !photoOk && <span className="en-vec-multi" style={{ color: '#ff8a9a' }}>{t('en.photo.take')}</span>}
                         </div>
                         <LiveCamera
-                          onCapture={(file) => { setPhotoFile(file); setTouched((x) => ({ ...x, photo: 1 })); }}
+                          onCapture={(file, token) => { setPhotoFile(file); setLivenessToken(token); setTouched((x) => ({ ...x, photo: 1 })); }}
                           invalid={(!!touched.photo && !photoOk) || !!serverErr('photo')}
                           serverError={serverErr('photo') || ''}
                         />

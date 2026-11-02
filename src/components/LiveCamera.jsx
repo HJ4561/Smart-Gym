@@ -63,7 +63,7 @@ function photoProblem(canvas) {
 // Server reasons with their own translated text (cam.err.<code>); anything else shows the server's words.
 const SERVER_CODES = new Set([
   'no_face', 'many_faces', 'face_small', 'face_cut', 'face_turned', 'face_tilted',
-  'face_dark', 'face_bright', 'face_blurry', 'unavailable', 'dark', 'bright', 'flat', 'blurry', 'small',
+  'face_dark', 'face_bright', 'face_blurry', 'unavailable', 'dark', 'bright', 'flat', 'blurry', 'small', 'not_live',
 ]);
 
 // Errors are text keys (translated at render); `detail` is the browser's own message.
@@ -85,16 +85,37 @@ const cameraError = (e) => {
   }
 };
 
+const LIVENESS_STEPS = ['straight', 'turn1', 'turn2'];
+const FRAME_WIDTH = 480;          // frames for the live check (~25 KB each; big enough for steady landmarks)
+const FRAME_GAP_MS = 350;
+const LIVENESS_LIMIT_MS = 90_000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** The current video picture as a JPEG blob, `width` px wide (un-mirrored). */
+function grab(video, width, quality) {
+  const scale = Math.min(1, width / video.videoWidth);
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(video.videoWidth * scale);
+  canvas.height = Math.round(video.videoHeight * scale);
+  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  return new Promise((resolve) => canvas.toBlob((blob) => resolve({ blob, canvas }), 'image/jpeg', quality));
+}
+
 /**
- * @param {function} onCapture  (File | null) => void — null when the photo is discarded
- * @param {boolean} invalid     show the error outline (e.g. submitted without a photo)
- * @param {string} serverError  the server refused the uploaded photo (shown under the buttons)
+ * Live photo with a liveness check: before the photo is taken the person looks straight, then
+ * turns their head to one side and to the other (the server watches small frames — a printed or
+ * on-screen photo can't turn). Only then is the photo taken; registration accepts only that one.
+ * @param {function} onCapture  (File | null, livenessToken | null) => void — null when discarded
  */
 const LiveCamera = ({ onCapture, invalid = false, serverError = '' }) => {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const mountedRef = useRef(false);
-  const [mode, setMode] = useState('idle'); // idle | starting | live | checking | captured
+  const tokenRef = useRef(null);       // liveness check id (sent with the photo and the signup)
+  const [mode, setMode] = useState('idle'); // idle | starting | live | liveness | checking | captured
+  const [stage, setStage] = useState('straight');
+  const [hint, setHint] = useState(null);
+  const [passed, setPassed] = useState(false);       // the live check passed; only the photo is left
   const [preview, setPreview] = useState('');
   const [verified, setVerified] = useState(false);   // the server found one clear face
   const { t } = useLang();
@@ -122,7 +143,7 @@ const LiveCamera = ({ onCapture, invalid = false, serverError = '' }) => {
   useEffect(() => {
     const video = videoRef.current;
     if (mode !== 'live' || !video || !streamRef.current) return;
-    video.srcObject = streamRef.current;
+    if (video.srcObject !== streamRef.current) video.srcObject = streamRef.current;
     video.play().catch(() => { /* autoplay is muted+inline; ignore benign aborts */ });
   }, [mode]);
 
@@ -160,67 +181,118 @@ const LiveCamera = ({ onCapture, invalid = false, serverError = '' }) => {
     setMode('live');
   };
 
-  const capture = () => {
+  // The check failed or expired: back to the start of it, with the reason.
+  const fail = (e) => {
+    if (!mountedRef.current) return;
+    tokenRef.current = null;
+    setPassed(false);
+    setMode('live');
+    setStage('straight');
+    setHint(null);
+    setError(e?.code && SERVER_CODES.has(e.code) ? { key: `cam.err.${e.code}` }
+      : e?.code === 'expired' ? { key: 'cam.live.expired' }
+        : e?.status ? { text: e.detail || e.message } : { key: 'cam.err.network' });
+  };
+
+  const capture = async () => {
     const video = videoRef.current;
     if (!video?.videoWidth) {
       setError({ key: 'cam.err.starting' });
       return;
     }
-    const scale = Math.min(1, MAX_WIDTH / video.videoWidth);
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
     // Stored un-mirrored (true orientation); only the live preview is mirrored.
-    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    const { blob, canvas } = await grab(video, MAX_WIDTH, JPEG_QUALITY);
     const problem = photoProblem(canvas);
     if (problem) {          // keep the camera running so they can try again straight away
+      setMode('live');
       setError({ key: problem });
       return;
     }
-    canvas.toBlob(async (blob) => {
-      if (!blob) { setError({ key: 'cam.err.capture' }); return; }
-      const file = new File([blob], 'live-photo.jpg', { type: 'image/jpeg' });
-      // The server looks for exactly one clear, frontal face (the gate compares against it).
-      // The camera keeps running meanwhile, so a refused photo can be retaken straight away.
-      setError(null);
-      setMode('checking');
-      let ok = false;
-      try {
-        await publicService.checkPhoto(file);
-        ok = true;
-      } catch (e) {
-        if (!mountedRef.current) return;
-        if (e.status && e.status !== 429) {   // refused, or the checker is down: don't keep it
-          setMode('live');
-          setError(SERVER_CODES.has(e.code) ? { key: `cam.err.${e.code}` } : { text: e.fields?.photo || e.message });
-          return;
-        }
-        // No answer (offline) or too many checks: keep the photo — signup checks it again.
-      }
+    if (!blob) { setMode('live'); setError({ key: 'cam.err.capture' }); return; }
+    const file = new File([blob], 'live-photo.jpg', { type: 'image/jpeg' });
+    // The server looks for exactly one clear, frontal face and registers it with the live check.
+    // The camera keeps running meanwhile, so a refused photo can be retaken straight away.
+    setError(null);
+    setMode('checking');
+    try {
+      await publicService.checkPhoto(file, tokenRef.current);
+    } catch (e) {
       if (!mountedRef.current) return;
-      stop();
-      setVerified(ok);
-      setPreview(URL.createObjectURL(blob));
-      setMode('captured');
-      onCapture(file);
-    }, 'image/jpeg', JPEG_QUALITY);
+      if (e.code === 'expired' || e.code === 'not_live') { fail(e); return; }
+      setMode('live');                  // e.g. head still turned: the live check stays passed
+      setError(SERVER_CODES.has(e.code) ? { key: `cam.err.${e.code}` }
+        : e.status ? { text: e.fields?.photo || e.message } : { key: 'cam.err.network' });
+      return;
+    }
+    if (!mountedRef.current) return;
+    stop();
+    setVerified(true);
+    setPreview(URL.createObjectURL(blob));
+    setMode('captured');
+    onCapture(file, tokenRef.current);
+  };
+
+  /** Look straight → turn one way → turn the other way, then take the photo. */
+  const runLiveness = async () => {
+    const video = videoRef.current;
+    if (!video?.videoWidth) { setError({ key: 'cam.err.starting' }); return; }
+    setError(null);
+    setHint(null);
+    setPassed(false);
+    setStage('straight');
+    setMode('liveness');
+    let res;
+    try {
+      res = await publicService.livenessStart();
+    } catch (e) { fail(e); return; }
+    tokenRef.current = res.token;
+    const startedAt = Date.now();
+    let current = res.stage;
+    while (mountedRef.current && current !== 'done') {
+      if (Date.now() - startedAt > LIVENESS_LIMIT_MS) { fail({ code: 'expired' }); return; }
+      const { blob } = await grab(video, FRAME_WIDTH, 0.7);
+      if (blob) {
+        try {
+          const r = await publicService.livenessFrame(tokenRef.current, blob);
+          current = r.stage;
+          if (!mountedRef.current) return;
+          setStage(r.stage);
+          setHint(r.hint_code ? { key: `cam.live.hint.${r.hint_code}`, text: r.hint } : null);
+        } catch (e) { fail(e); return; }
+      }
+      await sleep(FRAME_GAP_MS);
+    }
+    if (!mountedRef.current) return;
+    setPassed(true);
+    setHint(null);
+    setStage('done');
+    await sleep(900);                    // time to face the camera again
+    if (mountedRef.current) capture();
   };
 
   const retake = () => {
-    onCapture(null);
+    onCapture(null, null);
+    tokenRef.current = null;
+    setPassed(false);
     setVerified(false);
     setPreview('');
     start();
   };
 
+  const stepIndex = stage === 'done' ? 3 : LIVENESS_STEPS.indexOf(stage);
+  const hintText = hint ? (t(hint.key) === hint.key ? hint.text : t(hint.key)) : '';
+
   return (
     <div className={`en-cam ${invalid ? 'bad' : ''}`}>
       <div className="en-cam-stage">
         {mode === 'captured' && <img src={preview} alt={t('cam.alt')} />}
-        {(mode === 'live' || mode === 'starting' || mode === 'checking') && (
+        {['live', 'starting', 'liveness', 'checking'].includes(mode) && (
           <>
             <video ref={videoRef} className="mirror" playsInline muted autoPlay />
             <span className="en-cam-guide" aria-hidden="true" />
+            {mode === 'liveness' && (
+              <span className="en-cam-prompt" role="status" aria-live="polite">{t(`cam.live.${stage}`)}</span>
+            )}
           </>
         )}
         {mode === 'idle' && (
@@ -235,8 +307,15 @@ const LiveCamera = ({ onCapture, invalid = false, serverError = '' }) => {
           <p className="en-cam-ok" role="status">{t('cam.hint.verified')}</p>
         ) : (
           <p className="en-cam-hint">
-            {mode === 'captured' ? t('cam.hint.captured') : t('cam.hint.live')}
+            {mode === 'captured' ? t('cam.hint.captured') : mode === 'live' && !passed ? t('cam.live.intro') : t('cam.hint.live')}
           </p>
+        )}
+        {(mode === 'liveness' || (mode === 'live' && passed)) && (
+          <ol className="en-cam-steps" aria-label={t('cam.live.steps')}>
+            {['s1', 's2', 's3'].map((k, i) => (
+              <li key={k} className={i < stepIndex ? 'done' : i === stepIndex ? 'now' : ''}>{t(`cam.live.${k}`)}</li>
+            ))}
+          </ol>
         )}
         {mode === 'idle' && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={start}>
@@ -246,11 +325,15 @@ const LiveCamera = ({ onCapture, invalid = false, serverError = '' }) => {
         {mode === 'starting' && (
           <button type="button" className="btn btn-ghost btn-sm" disabled>{t('cam.waiting')}</button>
         )}
-        {mode === 'live' && (
+        {mode === 'live' && !passed && (
+          <button type="button" className="btn btn-red btn-sm" onClick={runLiveness}>{t('cam.live.start')}</button>
+        )}
+        {mode === 'live' && passed && (
           <button type="button" className="btn btn-red btn-sm" onClick={capture}>{t('cam.capture')}</button>
         )}
-        {mode === 'checking' && (
-          <button type="button" className="btn btn-ghost btn-sm" disabled>{t('cam.checking')}</button>
+        {mode === 'liveness' && hintText && <p className="en-cam-hint" role="status">{hintText}</p>}
+        {(mode === 'checking' || (mode === 'liveness' && stage === 'done')) && (
+          <button type="button" className="btn btn-ghost btn-sm" disabled>{t('cam.live.taking')}</button>
         )}
         {mode === 'captured' && (
           <button type="button" className="btn btn-ghost btn-sm" onClick={retake}>{t('cam.retake')}</button>
