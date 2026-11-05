@@ -24,6 +24,10 @@ const saudiMobile = (v) => {
 
 // Read by the payment callback page after Moyasar redirects back.
 export const PENDING_KEY = 'sg-enroll-pending';
+// A member's referral link (/join?ref=CODE): kept for this visit so browsing away and back keeps it.
+const REF_KEY = 'sg-referral';
+const readRef = () => { try { return sessionStorage.getItem(REF_KEY) || ''; } catch { return ''; } };
+const cleanRef = (v) => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 12);
 const IQAMA_RE = /^2\d{9}$/;
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 const NAME_RE = /^\p{L}+(?:[ '\-.]\p{L}+)*\.?$/u;      // letters (Arabic or Latin), spaces, ' - .
@@ -31,6 +35,7 @@ const NAME_RE = /^\p{L}+(?:[ '\-.]\p{L}+)*\.?$/u;      // letters (Arabic or Lat
 const SERVER_FIELD = {
   iqama_number: 'iqama', full_name: 'name', email: 'email', phone: 'phone', age: 'age',
   password: 'password', photo: 'photo', address: 'address', plan: 'plan', facilities: 'facilities',
+  referral_code: 'referral',
 };
 
 /** The message under a field (role=alert so screen readers announce it). */
@@ -254,6 +259,27 @@ const MembershipSignup = () => {
   });
   // Months per chosen facility (1 … plan months); missing = the whole plan.
   const [facilityMonths, setFacilityMonths] = useState({});
+
+  // ---- referral: /join?ref=CODE fills it in; checked with the server (who invited them) ----
+  const [referral, setReferral] = useState(() => cleanRef(params.get('ref') || readRef()));
+  const [refCheck, setRefCheck] = useState({ code: '', result: null });   // the server's answer for a code
+  useEffect(() => {
+    if (referral.length < 6) return undefined;
+    let alive = true;
+    const timer = setTimeout(async () => {
+      try {
+        const data = await publicService.referral(referral);
+        if (!alive) return;
+        setRefCheck({ code: referral, result: { name: data.referrer_first_name || '' } });
+        try { sessionStorage.setItem(REF_KEY, referral); } catch { /* storage blocked */ }
+      } catch (e) {
+        if (alive) setRefCheck({ code: referral, result: e.status === 404 ? false : null });   // offline: the server decides
+      }
+    }, 400);
+    return () => { alive = false; clearTimeout(timer); };
+  }, [referral]);
+  // null = not checked (yet) · { name } = valid · false = not valid
+  const referrer = refCheck.code === referral && referral.length >= 6 ? refCheck.result : null;
 
   const [touched, setTouched] = useState({});
   const [flash, setFlash] = useState(false);
@@ -585,6 +611,8 @@ const MembershipSignup = () => {
         password: form.password,
         facilities: facilitySelection,
         liveness_token: livenessToken,
+        language: lang,
+        ...(referral ? { referral_code: referral } : {}),
       };
 
       const data = await publicService.register(payload, photoFile);
@@ -607,7 +635,7 @@ const MembershipSignup = () => {
     } catch (e) {
       const values = {
         iqama: form.iqama_number, name: form.full_name, email: form.email, phone: form.phone, age: form.age,
-        password: form.password, photo: photoFile, address: form.address,
+        password: form.password, photo: photoFile, address: form.address, referral,
       };
       const mapped = {};
       Object.entries(e.fields || {}).forEach(([field, msg]) => {
@@ -638,7 +666,7 @@ const MembershipSignup = () => {
   const hudPct = activeCheckout ? 92 : step2Ok ? 80 : step1Ok ? 58 : step === 2 ? 40 : 12;
   const fieldValue = {
     iqama: form.iqama_number, name: form.full_name, email: form.email, phone: form.phone, age: form.age,
-    password: form.password, photo: photoFile, address: form.address,
+    password: form.password, photo: photoFile, address: form.address, referral,
   };
   const serverErr = (k) => {
     const s = serverErrors[k];
@@ -905,6 +933,23 @@ const MembershipSignup = () => {
                             onChange={(v) => setForm((f) => ({ ...f, address: v.address ?? f.address, address_lat: v.lat ?? null, address_lng: v.lng ?? null }))} />
                           <FieldMsg>{serverErr('address')}</FieldMsg>
                         </div>
+
+                        <label className={`en-field ${serverErr('referral') || referrer === false ? 'bad' : ''}`} style={{ gridColumn: '1 / -1' }}>
+                          <span className="en-flabel">{t('en.field.referral')}</span>
+                          <div className="en-input">
+                            <input type="text" dir="ltr" autoComplete="off" spellCheck={false} maxLength={12}
+                              placeholder={t('en.field.referralPh')} value={referral}
+                              onChange={(e) => setReferral(cleanRef(e.target.value))} />
+                            <span className="en-in-ico">{I.user(14)}</span>
+                          </div>
+                          {serverErr('referral') ? <FieldMsg>{serverErr('referral')}</FieldMsg>
+                            : referrer === false ? <FieldMsg>{t('en.err.referral')}</FieldMsg>
+                            : referrer ? (
+                              <span className="en-fok" style={{ color: '#4ade80', fontSize: 12, marginTop: 6, display: 'block' }}>
+                                {referrer.name ? t('en.ref.invitedBy', { name: referrer.name }) : t('en.ref.valid')}
+                              </span>
+                            ) : null}
+                        </label>
                       </div>
 
                       {/* LIVE PHOTO */}

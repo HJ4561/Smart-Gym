@@ -15,6 +15,10 @@ const api = axios.create({
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('access_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
+  // Messages from the server in the site's language (Arabic or English).
+  let lang = 'en';
+  try { lang = localStorage.getItem('sg.lang') === 'ar' ? 'ar' : 'en'; } catch { /* storage blocked */ }
+  config.headers['Accept-Language'] = lang;
   return config;
 });
 

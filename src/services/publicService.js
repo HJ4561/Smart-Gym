@@ -39,6 +39,12 @@ export const publicService = {
     return data;
   },
 
+  /** Is this referral code valid? → { valid, code, referrer_first_name }; a 404 error when it is not. */
+  async referral(code) {
+    const { data } = await api.get('/public/referral/', { params: { code } });
+    return data;
+  },
+
   // ============ REGISTRATION ============
   /**
    * Submit a new member registration.

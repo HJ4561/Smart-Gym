@@ -1954,6 +1954,9 @@
 
 /* ---------- Address (Geoapify autocomplete) ---------- */
 .en-geo { display: flex; flex-direction: column; gap: 6px; }
+/* the geocoder brings its own box: make it as wide as the other fields */
+.en-geo .geoapify-geocoder-autocomplete, .en-geo .geoapify-autocomplete-input-container,
+.en-geo .geoapify-autocomplete-input { width: 100%; max-width: 100%; box-sizing: border-box; }
 .en-geo .geoapify-autocomplete-input {
   background: var(--abyss); color: #fff; border: 1px solid var(--hair); border-radius: var(--r-s);
   font: 600 12px 'Montserrat', sans-serif; padding: 11px 36px 11px 12px; height: auto;
