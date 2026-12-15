@@ -252,7 +252,7 @@ const SmartGymHome = () => {
 
   const whyChips = [
     [live?.retention_percent != null ? `${live.retention_percent}%` : t('home.why.c1.v'), t('home.why.c1.l')],
-    [rating || t('home.why.c2.v'), t('home.why.c2.l')],
+    [rating || '—', t('home.why.c2.l')],          // the real average of approved reviews; no made-up score
     [live ? num(live.members_active) : t('home.why.c3.v'), t('home.why.c3.l')],
   ].filter(([v]) => v && v !== '—');
 
